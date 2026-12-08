@@ -942,7 +942,7 @@ requires-dist = [
     { name = "django-cors-headers", specifier = "==4.9.0" },
     { name = "django-ratelimit", specifier = ">=4.1.0" },
     { name = "gunicorn", specifier = ">=26.2.0" },
-    { name = "hllrcon", git = "https://github.com/cemathey/hllrcon?rev=f993eb5" },
+    { name = "hllrcon", git = "https://github.com/cemathey/hllrcon?rev=6e8e291" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "humanize", specifier = "==4.16.0" },
     { name = "orjson", specifier = "==3.12.0" },
@@ -973,8 +973,8 @@ dev = [
 
 [[package]]
 name = "hllrcon"
-version = "2.0.0.3"
-source = { git = "https://github.com/cemathey/hllrcon?rev=f993eb5#f993eb57792117b1f61c291516a0155eabb4e15e" }
+version = "2.1.0.0"
+source = { git = "https://github.com/cemathey/hllrcon?rev=6e8e291#6e8e291643117cd7262e9e3d21b4c79d09352bed" }
 dependencies = [
     { name = "pydantic" },
     { name = "typing-extensions" },

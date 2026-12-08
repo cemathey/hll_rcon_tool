@@ -51,7 +51,7 @@ discord-webhook = { git = "https://github.com/cemathey/python-discord-webhook", 
 # submodules to avoid eagerly loading ~32k lines of generated game data on
 # every process start. Not yet proposed upstream; switch back to the
 # PyPI release once/if it merges.
-hllrcon = { git = "https://github.com/cemathey/hllrcon", rev = "f993eb5" }
+hllrcon = { git = "https://github.com/cemathey/hllrcon", rev = "6e8e291" }
 
 [dependency-groups]
 dev = [
