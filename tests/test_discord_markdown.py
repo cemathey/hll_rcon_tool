@@ -88,9 +88,12 @@ def test_hot_path_modules_do_not_import_discord_package(module_name):
         [
             sys.executable,
             "-c",
-            f"import {module_name}; import sys; "
-            f"assert 'discord' not in sys.modules, sorted(m for m in sys.modules if m.startswith('discord'))",
+            (
+                f"import {module_name}; import sys; "
+                f"assert 'discord' not in sys.modules, sorted(m for m in sys.modules if m.startswith('discord'))"
+            ),
         ],
+        check=False,
         env=env,
         capture_output=True,
         text=True,

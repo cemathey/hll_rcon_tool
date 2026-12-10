@@ -35,4 +35,4 @@ def escape_markdown(text: str) -> str:
 
 
 def escape_mentions(text: str) -> str:
-    return _MENTION_REGEX.sub("@​\\1", text)
+    return _MENTION_REGEX.sub("@\u200b\\1", text)

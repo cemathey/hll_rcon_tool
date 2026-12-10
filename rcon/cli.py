@@ -41,6 +41,7 @@ from rcon.vote_map import VoteMap
 
 logger = logging.getLogger(__name__)
 
+
 def _current_game() -> str:
     game = ServerInfo.from_env().game
     if game is None:
