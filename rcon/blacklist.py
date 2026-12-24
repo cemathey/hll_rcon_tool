@@ -727,6 +727,8 @@ def edit_blacklist(
 
 
 def delete_blacklist(blacklist_id: int):
+    # API callers may send a string; psycopg 3 won't compare it to an integer column
+    blacklist_id = int(blacklist_id)
     if blacklist_id == 0:
         raise ValueError("The default blacklist cannot be deleted")
 
