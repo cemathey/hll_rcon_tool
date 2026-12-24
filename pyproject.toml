@@ -18,7 +18,7 @@ dependencies = [
     "django-cors-headers==4.9.0",
     "django-ratelimit>=4.1.0",
     "gunicorn>=26.2.0",
-    "hllrcon>=2.1.0.0",
+    "hllrcon>=2.1.1.1",
     "httpx==0.28.1",
     "humanize==4.16.0",
     "orjson==3.12.0",
@@ -51,7 +51,7 @@ discord-webhook = { git = "https://github.com/cemathey/python-discord-webhook", 
 # submodules to avoid eagerly loading ~32k lines of generated game data on
 # every process start. Not yet proposed upstream; switch back to the
 # PyPI release once/if it merges.
-hllrcon = { git = "https://github.com/cemathey/hllrcon", rev = "6e8e291" }
+hllrcon = { git = "https://github.com/cemathey/hllrcon", rev = "ae699c2" }
 
 [dependency-groups]
 dev = [
