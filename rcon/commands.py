@@ -7,7 +7,14 @@ from datetime import timedelta
 from functools import wraps
 from typing import Any
 
-from rcon.connection import Handle, HLLCommandError, HLLConnection, Response
+from rcon.connection import (
+    Handle,
+    HLLBrokenConnectionError,
+    HLLCommandError,
+    HLLConnection,
+    HLLOutcomeUnknownError,
+    Response,
+)
 from rcon.game import get_game_profile
 from rcon.maps import GameMode
 from rcon.perf_statistics import PerformanceStatistics
@@ -59,8 +66,18 @@ class HLLCommandFailedError(Exception):
     """Raised when a command fails"""
 
 
-class HLLBrokenConnectionError(Exception):
-    """Raised when the connection has broken and needs to be re-established"""
+# What a command raises when its connection can't be used any more
+BROKEN_CONNECTION_ERRORS = (
+    HLLBrokenConnectionError,
+    OSError,
+    RuntimeError,
+    UnicodeDecodeError,
+)
+
+
+def _only_reads(command: str) -> bool:
+    """Whether a command can be sent twice without doing something twice."""
+    return command.startswith("Get")
 
 
 class ServerCtl:
@@ -91,6 +108,14 @@ class ServerCtl:
 
         try:
             conn = self.conns.get(thread_id)
+            if conn is not None and conn.is_closed_by_peer():
+                logger.info(
+                    "Connection (%s) was closed by the game server, replacing it",
+                    conn.id,
+                )
+                self._discard(conn)
+                conn = None
+
             if conn is None:
                 conn = HLLConnection()
                 self._connect(conn)
@@ -108,7 +133,7 @@ class ServerCtl:
             # connection itself. Instead of reconnecting the existing connection here (conditionally), we simply discard
             # the connection, assuming it is broken. The pool will establish a new connection when needed.
             if isinstance(e.__context__, RuntimeError | OSError) or exception_in_chain(
-                e, OSError
+                e, (OSError, HLLBrokenConnectionError)
             ):
                 logger.warning(
                     "Connection (%s) errored in thread %s: %s, removing",
@@ -116,42 +141,26 @@ class ServerCtl:
                     thread_id,
                     e,
                 )
+                self._drop_connection(conn)
 
-                if not self.mu.acquire(timeout=30):
-                    raise TimeoutError()
+            raise
 
-                try:
-                    conn.close()
-                    self.conns.pop(thread_id, None)
-                    self.perf_stats.increment("connection_closed")
-                finally:
-                    self.mu.release()
+    def _drop_connection(self, conn: HLLConnection) -> None:
+        if not self.mu.acquire(timeout=30):
+            raise TimeoutError()
 
-                raise
+        try:
+            self._discard(conn)
+        finally:
+            self.mu.release()
 
-            elif exception_in_chain(e, HLLBrokenConnectionError):
-                logger.warning(
-                    "Connection (%s) marked as broken in thread %s, removing",
-                    conn.id,
-                    thread_id,
-                )
-
-                if not self.mu.acquire(timeout=30):
-                    raise TimeoutError()
-
-                try:
-                    conn.close()
-                    self.conns.pop(thread_id, None)
-                    self.perf_stats.increment("connection_closed")
-                finally:
-                    self.mu.release()
-
-                if e.__context__ is not None:
-                    raise e.__context__
-                raise
-
-            else:
-                raise
+    def _discard(self, conn: HLLConnection) -> None:
+        """Close a connection and take it out of the pool. Needs self.mu."""
+        conn.close()
+        for thread_id, pooled in list(self.conns.items()):
+            if pooled is conn:
+                del self.conns[thread_id]
+                self.perf_stats.increment("connection_closed")
 
     def _connect(self, conn: HLLConnection) -> None:
         try:
@@ -182,23 +191,49 @@ class ServerCtl:
 
         self.perf_stats.increment("send")
         self.perf_stats.increment("send_size", len(content))
-        try:
-            with connection as c:
+        with connection as c:
+            try:
                 return c.send(command, version, content)
-        except (
-            RuntimeError,
-            UnicodeDecodeError,
-        ):
-            if self.auto_retry is False or conn is not None:
-                raise
+            except BROKEN_CONNECTION_ERRORS as e:
+                self._drop_connection(c)
+                self._raise_unless_resendable(command, e)
+                if conn is not None:
+                    raise
 
-            logger.exception(
-                "Auto retrying send %s %s %s after 1 second", command, version, content
+                logger.warning(
+                    "Failed to send %s, resending after 1 second: %s", command, e
+                )
+
+        time.sleep(1)
+        with self.with_connection() as c:
+            return c.send(command, version, content)
+
+    def _raise_unless_resendable(self, command: str, error: Exception) -> None:
+        """Only commands that read are sent again: a kick or a message could happen twice."""
+        if not _only_reads(command):
+            raise HLLOutcomeUnknownError(
+                f"The connection to the game server broke during {command}. It is not "
+                "known if it worked, and it was not sent again."
+            ) from error
+
+        if not self.auto_retry:
+            raise error
+
+    def _resend(self, handle: Handle, error: Exception) -> Response:
+        """Send a command again, on a new connection, after its answer didn't arrive."""
+        self._drop_connection(handle.conn)
+        self._raise_unless_resendable(handle.request.name, error)
+
+        logger.warning("Failed %s, resending after 1 second: %s", handle.request, error)
+        time.sleep(1)
+
+        with self.with_connection() as conn:
+            handle._response = conn.exchange(
+                handle.request.name,
+                handle.request.version,
+                handle.request.content,
             )
-            time.sleep(1)
-
-            with connection as c:
-                return c.send(command, version, content)
+            return handle._response
 
     def receive(
         self,
@@ -206,34 +241,12 @@ class ServerCtl:
     ) -> Response:
         try:
             response = handle.receive()
-            self.perf_stats.increment("receive_size", len(response.content))
-            response.raise_for_status()
-            return response
+        except BROKEN_CONNECTION_ERRORS as e:
+            response = self._resend(handle, e)
 
-        except (HLLCommandFailedError, UnicodeDecodeError, OSError) as e:
-            if not self.auto_retry:
-                raise
-
-            if (
-                isinstance(e, HLLCommandError)
-                and e.status_code >= 400
-                and e.status_code < 500
-            ):
-                # Client error, do not retry
-                raise
-
-            logger.exception("Failed %s, resending after 1 second", handle.request)
-            time.sleep(1)
-
-            with self.with_connection() as conn:
-                response = conn.exchange(
-                    handle.request.name,
-                    handle.request.version,
-                    handle.request.content,
-                )
-                handle._response = response
-                response.raise_for_status()
-                return response
+        self.perf_stats.increment("receive_size", len(response.content))
+        response.raise_for_status()
+        return response
 
     def receive_optional(
         self,
@@ -242,31 +255,16 @@ class ServerCtl:
     ) -> Response | None:
         try:
             response = handle.receive()
-            self.perf_stats.increment("receive_size", len(response.content))
+        except BROKEN_CONNECTION_ERRORS as e:
+            response = self._resend(handle, e)
+
+        self.perf_stats.increment("receive_size", len(response.content))
+        try:
             return response if response.is_successful() else None
-
-        except (HLLCommandFailedError, UnicodeDecodeError, OSError) as e:
-            if isinstance(e, HLLCommandError) and ignore_internal_errors:
+        except HLLCommandError:
+            if ignore_internal_errors:
                 return None
-
-            if not self.auto_retry:
-                raise
-
-            logger.exception("Failed %s, resending after 1 second", handle.request)
-            time.sleep(1)
-
-            with self.with_connection() as conn:
-                response = conn.exchange(
-                    handle.request.name,
-                    handle.request.version,
-                    handle.request.content,
-                )
-                handle._response = response
-
-                try:
-                    return response if response.is_successful() else None
-                except HLLCommandError as e:
-                    return response if ignore_internal_errors else None
+            raise
 
     def receive_success(
         self,

@@ -29,6 +29,13 @@ class HLLBrokenConnectionError(HLLServerError):
     """Raised when the connection has broken and needs to be re-established"""
 
 
+class HLLOutcomeUnknownError(HLLBrokenConnectionError):
+    """Raised when the connection broke during a command that changes something.
+
+    The game server may or may not have done it, so it must not be repeated blindly.
+    """
+
+
 class HLLCommandFailedError(HLLServerError):
     """Raised when a command failed"""
 
@@ -240,6 +247,17 @@ class HLLConnection:
             logger.debug("Unable to send socket shutdown")
         self.sock.close()
 
+    def is_closed_by_peer(self) -> bool:
+        """Whether the game server already closed or reset this connection."""
+        try:
+            with set_timeout(self.sock, 0):
+                return self.sock.recv(1, socket.MSG_PEEK) == b""
+        except BlockingIOError:
+            # Nothing to read: the connection is open and idle
+            return False
+        except OSError:
+            return True
+
     def send(
         self, command: str, version: int, body: dict[str, Any] | str = ""
     ) -> Handle:
@@ -278,7 +296,12 @@ class HLLConnection:
                 with set_timeout(self.sock, 3):
                     raw = bytearray()
                     while len(raw) < body_len:
-                        raw += self.sock.recv(body_len - len(raw))
+                        chunk = self.sock.recv(body_len - len(raw))
+                        if not chunk:
+                            raise HLLBrokenConnectionError(
+                                f"Connection closed after {len(raw)} of {body_len} bytes"
+                            )
+                        raw += chunk
 
                 msg = self._xor(raw)
                 response = Response.from_bytes(req_id, msg)
